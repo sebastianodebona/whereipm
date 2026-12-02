@@ -34,6 +34,10 @@ makeInitPop <- function(kp, nIntro, widthIntro) {
   introPerCell <- nIntro/length(indicesIntroduction)
   init.pop <- rep(0, kp$n.bins)
   init.pop[indicesIntroduction] <- introPerCell
-  stopifnot(paste0("Difference between seeded population and introduced one is") abs(sum(init.pop) - nIntro) < 2e-16)
+  popDiff <- abs(sum(init.pop) - nIntro)
+  if (popDiff > sqrt(.Machine$double.eps) * max(1, nIntro)) {
+    stop(paste0("Difference between seeded population and introduced one is ",
+                popDiff))
+  }
   return(init.pop)
 }

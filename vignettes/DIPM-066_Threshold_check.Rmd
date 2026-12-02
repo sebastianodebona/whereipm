@@ -1,0 +1,104 @@
+---
+title: "Does the effect of dispersal distance depend on how the front is defined?"
+author: "Seba De Bona and Andrés López-Sepulcre"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 4
+    theme: lumen
+---
+
+In the mid and late phases, a longer adult dispersal distance moves the invasion front back towards the release point (see [Perturbation and LTRE](DIPM-065_Perturbation_LTRE.html)). Because the front is defined as the farthest point where density is at least 1 female/m, we check whether this result depends on that threshold. We rerun the IPM of each phase with each dispersal distance parameter raised by 1%, and measure the front at three thresholds: 0.5, 1 and 2 females/m.
+
+```{r setup, message = FALSE}
+library(whereipm)
+library(tidyverse)
+library(parallel)
+
+N_CORES <- max(1, detectCores() - 1)
+EPS <- 0.01
+THRESHOLDS <- c(0.5, 1, 2)
+SPEED_WINDOW <- 3
+
+phasesIPMs <- readRDS(file.path(here::here(), "results", "phaseModelsIPMs.rds"))
+ph <- unlist(phasesIPMs$phase)
+base_ipm <- setNames(phasesIPMs$IPMs, ph)
+vps <- setNames(phasesIPMs$vital.params, ph)
+kp <- base_ipm[[1]]$kernel.params
+niter <- base_ipm[[1]]$n.iterations
+pop0 <- base_ipm[[1]]$pop.size[, 1]
+```
+
+```{r front}
+# front position at a given threshold, interpolated between bins (as in DIPM-065);
+# set at the release point (0 m) if nowhere reaches the threshold
+front_series <- function(ipm, thresh) {
+  y <- ipm$kernel.params$y
+  dens <- ipm$pop.size / ipm$kernel.params$h
+  one_side <- function(x, d) {
+    i <- max(c(0, which(d >= thresh)))
+    if (i == 0) return(NA_real_)
+    if (i == length(d) || d[i + 1] <= 0) return(x[i])
+    x[i] + (x[i + 1] - x[i]) * log(d[i] / thresh) / log(d[i] / d[i + 1])
+  }
+  right <- y >= 0; left <- y <= 0
+  apply(dens, 2, function(d) {
+    f <- c(one_side(y[right], d[right]), one_side(rev(-y[left]), rev(d[left])))
+    if (all(is.na(f))) 0 else max(f, na.rm = TRUE)
+  })
+}
+front_metrics <- function(ipm) {
+  map_dfr(THRESHOLDS, function(th) {
+    fr <- front_series(ipm, th)
+    tibble(threshold = th, front = tail(fr, 1), speed = mean(tail(diff(fr), SPEED_WINDOW)))
+  })
+}
+```
+
+```{r runs}
+params <- c("mu.mob.int.ad", "sigma.mob.ad", "mu.mob.int.nat")
+jobs <- expand_grid(phase = ph, param = params)
+
+start <- Sys.time()
+runs <- mclapply(seq_len(nrow(jobs)), function(k) {
+  vp <- vps[[jobs$phase[k]]]
+  vp[[jobs$param[k]]] <- vp[[jobs$param[k]]] + abs(EPS * vp[[jobs$param[k]]])
+  front_metrics(runIPM(kp, vp, init.pop = pop0, niter = niter))
+}, mc.cores = N_CORES)
+print(Sys.time() - start)
+
+base <- map_dfr(ph, ~ mutate(front_metrics(base_ipm[[.x]]), phase = .x))
+check <- bind_cols(jobs, tibble(res = runs)) %>%
+  unnest(res) %>%
+  left_join(rename(base, front_base = front, speed_base = speed), by = c("phase", "threshold")) %>%
+  mutate(phase = factor(phase, levels = ph),
+         front_elasticity = if_else(front_base > 0, (front - front_base) / front_base / EPS, NA_real_),
+         speed_change = speed - speed_base)
+saveRDS(check, file.path(here::here(), "results", "threshold_check.rds"))
+```
+
+## Results
+
+Baseline front after 12 months at each threshold:
+
+```{r baseline}
+base %>% select(phase, threshold, front) %>%
+  pivot_wider(names_from = threshold, values_from = front, names_prefix = "threshold ") %>%
+  knitr::kable(digits = 2, caption = "Front position after 12 months (m) at each threshold (females/m)")
+```
+
+Elasticity of the final front position to each dispersal distance parameter, at each threshold. The sign is what matters: negative values mean that longer dispersal brings the front closer to the release point. `NA` means the population never reaches that threshold, so there is no front to measure.
+
+```{r elasticities}
+check %>% select(phase, param, threshold, front_elasticity) %>%
+  pivot_wider(names_from = threshold, values_from = front_elasticity, names_prefix = "threshold ") %>%
+  arrange(param, phase) %>%
+  knitr::kable(digits = 2, caption = "Elasticity of the final front position")
+
+check %>% select(phase, param, threshold, speed_change) %>%
+  pivot_wider(names_from = threshold, values_from = speed_change, names_prefix = "threshold ") %>%
+  arrange(param, phase) %>%
+  knitr::kable(digits = 4, caption = "Change in eventual front speed (m/month) per 1% increase")
+```

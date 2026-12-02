@@ -37,7 +37,7 @@ Here we define kernel parameters and initial population size.
 
 ```{r}
 # kernel parameters
-kp <- create.kernel.params(L=-1000, U=1000, n.bins = 2000)
+kp <- create.kernel.params(L=-200, U=200, n.bins = 2000)   # 0.2 m bins, as in the Methods
 
 # # initial population size for all phases
 # pop0.early <- makeInitPop(kp, 
@@ -91,8 +91,12 @@ Models <- vitalRateModels %>%
 
 # The percentage to which the recruitment needs to be buffed is calculated 
 # in the 'Correcting Recruitment' vignette. Here I'll add the phase-specific proportions
-#buff_recruit <- c(2.86, 1.90, 2.55)
-buff_recruit <- c(3, 3, 3)
+# Values for the full models in the original submission: c(2.86, 1.90, 2.55)
+# Values for the models with terms p < 0.1, tuned in DIPM-021:
+buff_recruit <- c(2.96, 1.89, 2.57)
+# Use the values tuned in DIPM-021, if available, so they always match the current models
+tuned_file <- file.path(here::here(), "results", "rmultiplier_tuned.rds")
+if (file.exists(tuned_file)) buff_recruit <- readRDS(tuned_file)[c("early", "mid", "late")]
 
 # Using a general loop to do so for the three phases:
 
@@ -156,8 +160,7 @@ for(i in 1:dim(vitalRateModels)[1]){
                  sigma.mob.ad = Models$adDistance[[i]]%>%
                    filter(effect == "ran_pars") %>%
                    pull(estimate) %>%
-                   sum %>%
-                   sqrt,
+                   {sqrt(sum(.^2))},   # tidy() returns SDs: total SD = sqrt of the sum of variances
                  
                 # Natal dispersal
                  p.stat.int.nat = Models$natDispersal[[i]]%>%
@@ -196,8 +199,7 @@ for(i in 1:dim(vitalRateModels)[1]){
                  sigma.mob.nat = Models$natDistance[[i]]%>%
                    filter(effect == "ran_pars") %>%
                    pull(estimate) %>%
-                   sum %>%
-                   sqrt)
+                   {sqrt(sum(.^2))})   # tidy() returns SDs: total SD = sqrt of the sum of variances
  
   # replacing empty elements with zeros
   temp.vp <- lapply(temp.vp, function(x) ifelse(length(x)==0,0,x))
@@ -212,6 +214,25 @@ tab <- tibble("parameters" = names(vp.early),
                   "mid phase" = as.numeric(unlist(vp.mid)),
                   "late phase" = as.numeric(unlist(vp.late)))
 knitr::kable(tab, digits = 3, col.names = c("Parameters", "Early", "Mid", "Late"), caption = "Comparison of vital rates among phases")
+```
+
+Optionally, the parameters of the pooled models of [Pooled vital rate models](DIPM-022_Pooled_density.html) can replace the per-phase ones above (set `USE_POOLED <- TRUE`). The manuscript uses the per-phase models.
+
+```{r pooled-params}
+USE_POOLED <- FALSE
+pooled_file <- file.path(here::here(), "results", "vitalParams_pooled.rds")
+if (USE_POOLED && file.exists(pooled_file)) {
+  pooled <- readRDS(pooled_file)
+  vp.early <- pooled$early
+  vp.mid <- pooled$mid
+  vp.late <- pooled$late
+  tab <- tibble("parameters" = names(vp.early),
+                "early phase" = as.numeric(unlist(vp.early)),
+                "mid phase" = as.numeric(unlist(vp.mid)),
+                "late phase" = as.numeric(unlist(vp.late)))
+  knitr::kable(tab, digits = 3, col.names = c("Parameters", "Early", "Mid", "Late"),
+               caption = "Parameters used in the IPMs (pooled models)")
+}
 ```
 
 ## Running the IPM model

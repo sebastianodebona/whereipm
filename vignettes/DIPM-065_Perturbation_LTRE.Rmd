@@ -1,0 +1,216 @@
+---
+title: "Emergent properties, elasticities and exact LTRE"
+author: "Seba De Bona and Andrés López-Sepulcre"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 4
+    theme: lumen
+---
+
+This vignette takes the three phase IPMs run in [IPM Phases](DIPM-030_IPM_Phases.html) and produces everything the manuscript reports from the simulations:
+
+1. **Table 1**, the parameters of each phase;
+2. **the emergent properties** of each simulated invasion (growth rate, front position, speed, acceleration, maximum density);
+3. **elasticities** of these properties to each parameter (1% increase, one at a time);
+4. **an exact LTRE** decomposing the change in front speed between consecutive phases (early to mid, mid to late) into the contributions of the intercept and the density slope of each process;
+5. **knockouts**: each phase rerun with the density response of one process (or all) removed.
+
+All simulations use the same grid, initial population and number of months as the phase IPMs. The runs are spread over several cores; set `N_CORES` below.
+
+```{r setup, message = FALSE}
+library(whereipm)
+library(tidyverse)
+library(parallel)
+
+N_CORES <- max(1, detectCores() - 1)
+EPS <- 0.01            # perturbation: each parameter raised by 1% of its value
+FRONT_THRESH <- 1      # females/m defining the front
+SPEED_WINDOW <- 3      # last months averaged for the eventual speed
+
+phasesIPMs <- readRDS(file.path(here::here(), "results", "phaseModelsIPMs.rds"))
+ph <- unlist(phasesIPMs$phase)
+base_ipm <- setNames(phasesIPMs$IPMs, ph)
+vps <- setNames(phasesIPMs$vital.params, ph)
+
+kp <- base_ipm[[1]]$kernel.params
+niter <- base_ipm[[1]]$n.iterations
+pop0 <- base_ipm[[1]]$pop.size[, 1]
+cat("Grid:", kp$L, "to", kp$U, "m,", kp$n.bins, "bins of", kp$h, "m;", niter, "months;",
+    N_CORES, "cores\n")
+```
+
+## Emergent properties
+
+The front is the farthest point from the release site where density is at least `r FRONT_THRESH` female/m. To avoid the front jumping by whole bins, its position is interpolated (on the log scale of density) between the last bin above the threshold and the next one. Front speed is the monthly change in front position, and the eventual speed is the mean of the last `r SPEED_WINDOW` months. Acceleration is the slope of a regression of monthly speed on month. If no part of the stream reaches the threshold (the population has thinned out everywhere), the front is set at the release point (0 m). This only happens in some LTRE combinations where the population declines.
+
+```{r metrics}
+front_series <- function(ipm) {
+  y <- ipm$kernel.params$y
+  dens <- ipm$pop.size / ipm$kernel.params$h
+  one_side <- function(x, d) {          # x increasing away from the release point
+    i <- max(c(0, which(d >= FRONT_THRESH)))
+    if (i == 0) return(NA_real_)
+    if (i == length(d) || d[i + 1] <= 0) return(x[i])
+    x[i] + (x[i + 1] - x[i]) * log(d[i] / FRONT_THRESH) / log(d[i] / d[i + 1])
+  }
+  right <- y >= 0; left <- y <= 0
+  apply(dens, 2, function(d) {
+    f <- c(one_side(y[right], d[right]), one_side(rev(-y[left]), rev(d[left])))
+    if (all(is.na(f))) 0 else max(f, na.rm = TRUE)
+  })
+}
+
+metrics <- function(ipm) {
+  fr <- front_series(ipm)
+  sp <- diff(fr)
+  c(lambda = ipm$lambda_avg,
+    front = tail(fr, 1),
+    speed = mean(tail(sp, SPEED_WINDOW)),
+    acceleration = if (sum(!is.na(sp)) > 2) unname(coef(lm(sp ~ seq_along(sp)))[2]) else NA_real_,
+    max_density = ipm$final_max_density,
+    pop = ipm$final_pop_size)
+}
+
+run_metrics <- function(vp) metrics(runIPM(kp, vp, init.pop = pop0, niter = niter))
+
+emergent <- map_dfr(ph, ~ tibble(phase = .x, !!!as.list(metrics(base_ipm[[.x]]))))
+knitr::kable(emergent, digits = 3, caption = "Emergent properties of the simulated invasions")
+write_csv(emergent, file.path(here::here(), "results", "emergent_properties.csv"))
+```
+
+## Table 1
+
+```{r table1}
+table1_params <- c("s.int", "s.slo", "r.int", "r.slo", "r.multiplier", "f.int", "f.slo",
+                   "p.stat.int.ad", "p.stat.slo.ad", "sigma.stat.ad", "mu.mob.int.ad", "sigma.mob.ad",
+                   "p.stat.int.nat", "p.stat.slo.nat", "p.stat.sloLand.nat", "p.stat.sloInt.nat",
+                   "sigma.stat.nat", "mu.mob.int.nat", "sigma.mob.nat")
+table1 <- tibble(parameter = table1_params,
+                 early = map_dbl(table1_params, ~ vps$early[[.x]]),
+                 mid   = map_dbl(table1_params, ~ vps$mid[[.x]]),
+                 late  = map_dbl(table1_params, ~ vps$late[[.x]]))
+knitr::kable(table1, digits = 3, caption = "Table 1. Parameter values in the three phases")
+write_csv(table1, file.path(here::here(), "results", "table1_parameters.csv"))
+```
+
+## Elasticities
+
+Each parameter is raised by `r EPS*100`% of its absolute value, one at a time, and the IPM is rerun. The stored value is the proportional change in each emergent property; dividing it by `r EPS` gives the elasticity. Parameters equal to zero (density terms removed from the models) cannot be perturbed proportionally and are left as `NA`.
+
+```{r elasticities}
+params <- c("s.int", "s.slo", "r.int", "r.slo", "f.int", "f.slo",
+            "p.stat.int.ad", "p.stat.slo.ad", "mu.mob.int.ad", "sigma.mob.ad",
+            "p.stat.int.nat", "p.stat.slo.nat", "p.stat.sloLand.nat", "p.stat.sloInt.nat",
+            "mu.mob.int.nat", "sigma.mob.nat")
+jobs <- expand_grid(phase = ph, param = params) %>%
+  filter(map2_lgl(phase, param, ~ vps[[.x]][[.y]] != 0))
+
+start <- Sys.time()
+pert_runs <- mclapply(seq_len(nrow(jobs)), function(k) {
+  vp <- vps[[jobs$phase[k]]]
+  vp[[jobs$param[k]]] <- vp[[jobs$param[k]]] + abs(EPS * vp[[jobs$param[k]]])
+  run_metrics(vp)
+}, mc.cores = N_CORES)
+print(Sys.time() - start)
+
+base_m <- map(setNames(ph, ph), ~ metrics(base_ipm[[.x]]))
+outputs <- names(base_m[[1]])
+pert <- array(NA, dim = c(length(outputs), length(params), length(ph)),
+              dimnames = list(outputs, params, ph))
+for (k in seq_len(nrow(jobs))) {
+  b <- base_m[[jobs$phase[k]]]
+  pert[, jobs$param[k], jobs$phase[k]] <- (pert_runs[[k]] - b) / abs(b)
+}
+saveRDS(pert, file.path(here::here(), "results", "perturbation_result_phases.rds"))
+
+knitr::kable(t(round(pert["speed", , ] / EPS, 2)),
+             caption = "Elasticity of eventual front speed")
+knitr::kable(t(round(pert["lambda", , ] / EPS, 3)),
+             caption = "Elasticity of population growth rate")
+```
+
+## Exact LTRE
+
+To ask which changes between consecutive phases slowed the invasion, we exchange parameters between the IPMs of two phases. Each process is split into its **intercept** (its value at zero density, which is what the sparse fish at the invasion front experience; this includes dispersal distances and the recruitment adjustment) and its **slope** (its response to local and, for natal dispersal, landscape density). For each pair of phases, we run every combination of exchanged and unexchanged components, and average the effect of exchanging each component over all combinations. This is an exact LTRE (Hernández et al. 2023), with interaction terms divided equally among the components involved, so that the contributions add up exactly to the observed change. Components with identical values in both phases contribute nothing and are left out of the enumeration.
+
+```{r ltre-groups}
+groups <- list(
+  `Survival: intercept`        = "s.int",
+  `Survival: slope`            = "s.slo",
+  `Reproduction: intercept`    = c("r.int", "f.int", "r.multiplier"),
+  `Reproduction: slope`        = c("r.slo", "f.slo"),
+  `Adult dispersal: intercept` = c("p.stat.int.ad", "mu.mob.int.ad", "sigma.mob.ad"),
+  `Adult dispersal: slope`     = "p.stat.slo.ad",
+  `Natal dispersal: intercept` = c("p.stat.int.nat", "mu.mob.int.nat", "sigma.mob.nat"),
+  `Natal dispersal: slope`     = c("p.stat.slo.nat", "p.stat.sloLand.nat", "p.stat.sloInt.nat"))
+
+exact_ltre <- function(from, to) {
+  differs <- map_lgl(groups, ~ !isTRUE(all.equal(unlist(vps[[from]][.x]), unlist(vps[[to]][.x]))))
+  k <- names(groups)[differs]; m <- length(k)
+  combos <- as.matrix(expand.grid(rep(list(c(FALSE, TRUE)), m)))
+  runs <- mclapply(seq_len(nrow(combos)), function(r) {
+    vp <- vps[[from]]
+    for (g in k[combos[r, ]]) vp[groups[[g]]] <- vps[[to]][groups[[g]]]
+    run_metrics(vp)
+  }, mc.cores = N_CORES)
+  M <- do.call(rbind, runs)
+  key <- function(sw) sum(sw * 2^(seq_along(sw) - 1)) + 1
+  contrib <- sapply(seq_len(m), function(j) {
+    rows <- which(!combos[, j])
+    colSums(do.call(rbind, lapply(rows, function(r) {
+      sw <- combos[r, ]; n_on <- sum(sw)
+      on <- sw; on[j] <- TRUE
+      factorial(n_on) * factorial(m - n_on - 1) / factorial(m) * (M[key(on), ] - M[key(sw), ])
+    })))
+  })
+  colnames(contrib) <- k
+  zero <- matrix(0, sum(!differs), ncol(M), dimnames = list(names(groups)[!differs], colnames(M)))
+  as_tibble(rbind(t(contrib), zero), rownames = "piece") %>%
+    mutate(comparison = paste(from, "to", to)) %>%
+    separate(piece, c("process", "part"), sep = ": ", remove = FALSE) %>%
+    left_join(tibble(output = colnames(M), observed = M[nrow(M), ] - M[1, ]) %>%
+                pivot_wider(names_from = output, values_from = observed, names_prefix = "observed_") %>%
+                mutate(comparison = paste(from, "to", to)), by = "comparison")
+}
+
+start <- Sys.time()
+ltre <- bind_rows(exact_ltre("early", "mid"), exact_ltre("mid", "late"))
+print(Sys.time() - start)
+
+ltre %>%
+  select(comparison, process, part, speed, observed_speed) %>%
+  knitr::kable(digits = 3, caption = "Contributions to the change in eventual front speed (m/month)")
+
+ltre %>% group_by(comparison) %>%
+  summarise(sum_of_contributions = sum(speed), observed_change = first(observed_speed)) %>%
+  knitr::kable(digits = 3, caption = "Check: contributions add up to the observed change")
+```
+
+## Knockouts
+
+Each phase is rerun with the density response of one process removed, so that its rate stays at the value it has in an empty pool, and with all density responses removed together.
+
+```{r knockouts}
+slopes <- list(Survival = "s.slo", Reproduction = c("r.slo", "f.slo"),
+               `Adult dispersal` = "p.stat.slo.ad",
+               `Natal dispersal` = c("p.stat.slo.nat", "p.stat.sloLand.nat", "p.stat.sloInt.nat"),
+               `All processes` = c("s.slo", "r.slo", "f.slo", "p.stat.slo.ad", "p.stat.slo.nat",
+                                   "p.stat.sloLand.nat", "p.stat.sloInt.nat"))
+ko_jobs <- expand_grid(phase = ph, knockout = names(slopes)) %>%
+  filter(map2_lgl(phase, knockout, ~ any(unlist(vps[[.x]][slopes[[.y]]]) != 0)))
+ko_runs <- mclapply(seq_len(nrow(ko_jobs)), function(k) {
+  vp <- vps[[ko_jobs$phase[k]]]
+  vp[slopes[[ko_jobs$knockout[k]]]] <- 0
+  run_metrics(vp)
+}, mc.cores = N_CORES)
+knockout <- bind_rows(
+  map_dfr(ph, ~ tibble(phase = .x, knockout = "Full model", !!!as.list(base_m[[.x]]))),
+  bind_cols(ko_jobs, as_tibble(do.call(rbind, ko_runs))))
+knitr::kable(knockout, digits = 3, caption = "Knockouts of density dependence")
+
+saveRDS(list(ltre = ltre, knockout = knockout),
+        file.path(here::here(), "results", "ltre_results.rds"))
+```

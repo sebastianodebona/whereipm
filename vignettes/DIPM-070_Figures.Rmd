@@ -1,0 +1,442 @@
+---
+title: "Manuscript figures"
+author: "Seba De Bona & Andrés López-Sepulcre"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 4
+    theme: lumen
+---
+
+This vignette builds the main figures of the manuscript from stored results, so they can be regenerated whenever the models are rerun. Each figure is written to `figures/` as PDF (for submission) and PNG (for drafts). Run [IPM Phases](DIPM-030_IPM_Phases.html) and [Perturbation and LTRE](DIPM-065_Perturbation_LTRE.html) first.
+
+| Figure | Content | Built from |
+|---|---|---|
+| 1 | Study site map and female population size | separate script (map) |
+| 2 | Life cycle diagram | static file, `figures/fig2_life_cycle.pdf` |
+| 3 | Vital rates and dispersal against density | phase vital parameters |
+| 4 | Emergent properties of the simulated invasions | phase IPM runs |
+| 5 | Elasticity of the final front position to each parameter | perturbation results |
+| 6 | Exact LTRE between consecutive phases | LTRE results |
+| S | Knockouts of density dependence | LTRE results |
+
+## Setup
+
+```{r setup, message = FALSE}
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(patchwork)
+
+knitr::opts_chunk$set(fig.align = "center", dpi = 150)
+
+has_whereipm <- requireNamespace("whereipm", quietly = TRUE)
+if (has_whereipm) library(whereipm)
+
+root    <- tryCatch(here::here(), error = function(e) getwd())
+fig_dir <- file.path(root, "figures")
+dir.create(fig_dir, showWarnings = FALSE)
+```
+
+### Files and settings
+
+```{r settings}
+IPM_FILE  <- file.path(root, "results", "phaseModelsIPMs.rds")
+PERT_FILE <- file.path(root, "results", "perturbation_result_phases.rds")
+EMER_FILE <- file.path(root, "results", "emergent_properties.csv")
+LTRE_FILE <- file.path(root, "results", "ltre_results.rds")
+
+# months since introduction covered by each phase
+PHASE_MONTHS <- list(early = 4:15, mid = 26:37, late = 48:59)
+
+REACH_LENGTH <- 100   # m, used for landscape density
+FRONT_THRESH <- 1     # females/m defining the front, as in the Methods
+SPEED_WINDOW <- 3     # last n monthly steps averaged for "eventual" speed
+
+# response shown in Figure 5: "speed", "lambda", "front", "acceleration", "max_density" or "pop"
+PERT_RESPONSE <- "speed"
+# "elasticity": proportional change in the response divided by the proportional
+#               change in the parameter (PERT_EPS), the default
+# "absolute":   change in the response, in its own units, per PERT_EPS nudge
+PERT_SCALE    <- "absolute"
+PERT_EPS      <- 0.01   # each parameter was raised by this fraction of its value
+```
+
+### Shared look
+
+All figures are black and white. Phases are ordered in time, so they run from light grey (early) to black (late), and each also gets its own line type and point shape so they stay distinct in print.
+
+```{r look}
+phase_levels <- c("early", "mid", "late")
+phase_labels <- c(early = "Early phase", mid = "Mid phase", late = "Late phase")
+phase_cols   <- c(early = "grey70", mid = "grey45", late = "black")
+phase_lty    <- c(early = "dotted", mid = "dashed", late = "solid")
+phase_shape  <- c(early = 21, mid = 22, late = 24)
+ink <- "grey15"
+
+theme_fig <- theme_classic(base_size = 8.5) +
+  theme(axis.line  = element_line(colour = ink, linewidth = 0.3),
+        axis.ticks = element_line(colour = ink, linewidth = 0.3),
+        axis.text  = element_text(colour = ink),
+        axis.title = element_text(colour = ink),
+        plot.title = element_text(size = 8.5, colour = ink, margin = margin(b = 3)),
+        plot.tag   = element_text(face = "bold", size = 10),
+        legend.position = "top",
+        legend.title = element_blank(),
+        legend.key.width = unit(9, "mm"),
+        strip.background = element_blank(),
+        strip.text = element_text(colour = ink, hjust = 0, face = "bold"),
+        plot.margin = margin(4, 6, 4, 4))
+
+scale_phase <- list(
+  scale_colour_manual(values = phase_cols, labels = phase_labels, breaks = phase_levels),
+  scale_linetype_manual(values = phase_lty, labels = phase_labels, breaks = phase_levels),
+  scale_fill_manual(values = phase_cols, labels = phase_labels, breaks = phase_levels),
+  scale_shape_manual(values = phase_shape, labels = phase_labels, breaks = phase_levels))
+
+save_fig <- function(p, name, width, height) {
+  ggsave(file.path(fig_dir, paste0(name, ".pdf")), p, width = width, height = height,
+         units = "mm", device = cairo_pdf)
+  ggsave(file.path(fig_dir, paste0(name, ".png")), p, width = width, height = height,
+         units = "mm", dpi = 600, bg = "white")
+  invisible(p)
+}
+```
+
+### Loading results
+
+```{r load}
+ipms <- readRDS(IPM_FILE) %>% mutate(phase = factor(unlist(phase), levels = phase_levels))
+vps  <- setNames(ipms$vital.params, as.character(ipms$phase))
+pert <- if (file.exists(PERT_FILE)) readRDS(PERT_FILE) else NULL
+emer <- if (file.exists(EMER_FILE)) read.csv(EMER_FILE) else NULL
+ltre <- if (file.exists(LTRE_FILE)) readRDS(LTRE_FILE) else NULL
+```
+
+## Figure 1: study site and population size
+
+Built separately (map script). Not repeated here.
+
+## Figure 2: life cycle
+
+A static diagram, kept as `figures/fig2_life_cycle.pdf`.
+
+```{r fig2, echo = FALSE, out.width = "60%"}
+f2 <- file.path(fig_dir, "fig2_life_cycle.png")
+if (file.exists(f2)) knitr::include_graphics(f2)
+```
+
+## Figure 3: vital rates and dispersal
+
+Each curve is computed from the fitted parameters, using the same functional forms as the IPM:
+
+- survival, $s = \mathrm{logit}^{-1}(\sigma_{int} + \sigma_{slo} d)$
+- recruits per female, $f = \rho_{mult}\, r\, o$, where $r$ is one minus the zero-inflation probability and $o$ is the mean of a zero-truncated Poisson
+- adult and natal dispersal probabilities on the logit scale, natal dispersal also depending on landscape density $D$
+- distances moved by dispersers, lognormal
+
+Natal dispersal is drawn at the typical landscape density of each phase: the mean number of females in the reach over the phase months, divided by the reach length.
+
+```{r fig3-landscape}
+D_typ <- tryCatch({
+  dat <- whereipm::ipmdata %>% filter(sex == "F")
+  pop <- dat %>% count(sampling, name = "N") %>% mutate(month = as.numeric(sampling))
+  sapply(PHASE_MONTHS, function(m) mean(pop$N[pop$month %in% m]) / REACH_LENGTH)
+}, error = function(e) c(early = 1.6, mid = 6.5, late = 4.3))
+round(D_typ, 2)
+```
+
+```{r fig3, fig.width = 174/25.4, fig.height = 112/25.4}
+inv_logit <- plogis
+dens <- seq(0, 50, length.out = 300)
+dist <- 10^seq(-1, log10(200), length.out = 400)
+
+vr <- imap_dfr(vps, function(p, ph) {
+  r <- 1 - inv_logit(p$r.int + p$r.slo * dens)          # chance of breeding
+  w <- exp(p$f.int + p$f.slo * dens)
+  o <- w / (1 - exp(-w))                                  # zero-truncated Poisson mean
+  D <- D_typ[[ph]]
+  tibble(phase = ph, d = dens,
+         survival = inv_logit(p$s.int + p$s.slo * dens),
+         recruits = p$r.multiplier * r * o,
+         p_ad     = inv_logit(p$p.stat.int.ad + p$p.stat.slo.ad * dens),
+         p_nat    = inv_logit(p$p.stat.int.nat + p$p.stat.slo.nat * dens +
+                              p$p.stat.sloLand.nat * D + p$p.stat.sloInt.nat * dens * D))
+}) %>% mutate(phase = factor(phase, levels = phase_levels))
+
+kern <- imap_dfr(vps, function(p, ph) {
+  tibble(phase = ph, r = dist,
+         adult = dlnorm(dist, p$mu.mob.int.ad,  p$sigma.mob.ad),
+         natal = dlnorm(dist, p$mu.mob.int.nat, p$sigma.mob.nat))
+}) %>% mutate(phase = factor(phase, levels = phase_levels))
+
+dens_panel <- function(var, title, ylab, prob = TRUE) {
+  ggplot(vr, aes(d, .data[[var]], colour = phase, linetype = phase)) +
+    geom_line(linewidth = 0.6) +
+    scale_phase +
+    scale_x_continuous(limits = c(0, 50), breaks = seq(0, 50, 10), expand = c(0, 0)) +
+    { if (prob) scale_y_continuous(limits = c(0, 1), expand = c(0, 0))
+      else scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) } +
+    labs(title = title, x = "Local density (females/m)", y = ylab) +
+    theme_fig
+}
+
+kern_panel <- function(var, title) {
+  ggplot(kern, aes(r, .data[[var]], colour = phase, linetype = phase)) +
+    geom_line(linewidth = 0.6) +
+    scale_phase +
+    scale_x_log10(limits = c(0.1, 200), breaks = c(0.1, 1, 10, 100),
+                  labels = c("0.1", "1", "10", "100"), expand = c(0, 0)) +
+    scale_y_log10(limits = c(1e-5, 1), breaks = 10^(-5:0),
+                  labels = scales::label_math(10^.x, format = log10)) +
+    labs(title = title, x = "Dispersal distance (m)", y = "Probability density") +
+    theme_fig
+}
+
+# top row: adults; bottom row: offspring
+fig3 <- dens_panel("survival", "Survival probability", quote(italic(s)(italic(x)*","~italic(t)))) +
+  dens_panel("p_ad", "Adult dispersal probability", quote(italic(p)[ad](italic(x)*","~italic(t)))) +
+  kern_panel("adult", "Adult dispersal distance") +
+  dens_panel("recruits", "Recruits per female", quote(italic(f)(italic(x)*","~italic(t))), prob = FALSE) +
+  dens_panel("p_nat", "Natal dispersal probability", quote(italic(p)[nat](italic(x)*","~italic(t)))) +
+  kern_panel("natal", "Natal dispersal distance") +
+  plot_layout(ncol = 3, guides = "collect") +
+  plot_annotation(tag_levels = "a") &
+  theme(legend.position = "bottom")
+
+save_fig(fig3, "fig3_vital_rates", 174, 112)
+fig3
+```
+
+## Figure 4: emergent properties of the simulated invasions
+
+Three panels, one line per phase:
+
+- **(a) Front position over time:** the farthest point from the release site where density is at least `r FRONT_THRESH` female/m, as defined in the Methods. As in the perturbation vignette, the position is interpolated between bins.
+- **(b) Front speed over time:** the monthly change in front position. The eventual speed of each phase (mean of the last `r SPEED_WINDOW` months) is printed in the panel.
+- **(c) Density profile at the final month:** density against distance from the release point, averaged over both directions, on a log scale so the thin leading edge is visible.
+
+```{r fig4-helpers}
+front_position <- function(ipm, thresh = FRONT_THRESH) {
+  y <- ipm$kernel.params$y
+  dens <- ipm$pop.size / ipm$kernel.params$h
+  one_side <- function(x, d) {
+    i <- max(c(0, which(d >= thresh)))
+    if (i == 0) return(NA_real_)
+    if (i == length(d) || d[i + 1] <= 0) return(x[i])
+    x[i] + (x[i + 1] - x[i]) * log(d[i] / thresh) / log(d[i] / d[i + 1])
+  }
+  right <- y >= 0; left <- y <= 0
+  apply(dens, 2, function(d) {
+    f <- c(one_side(y[right], d[right]), one_side(rev(-y[left]), rev(d[left])))
+    if (all(is.na(f))) NA_real_ else max(f, na.rm = TRUE)
+  })
+}
+
+final_profile <- function(ipm) {
+  y <- ipm$kernel.params$y
+  d <- ipm$pop.size[, ncol(ipm$pop.size)] / ipm$kernel.params$h
+  tibble(x = abs(y), density = d) %>%
+    group_by(x = round(x, 2)) %>%
+    summarise(density = mean(density), .groups = "drop")
+}
+```
+
+```{r fig4, fig.width = 174/25.4, fig.height = 68/25.4}
+fronts <- ipms %>%
+  transmute(phase, front = map(IPMs, front_position)) %>%
+  mutate(front = map(front, ~ tibble(month = seq_along(.x) - 1, front = .x))) %>%
+  unnest(front) %>%
+  group_by(phase) %>%
+  arrange(month, .by_group = TRUE) %>%
+  mutate(speed = front - lag(front)) %>%
+  ungroup()
+
+eventual <- fronts %>%
+  filter(!is.na(speed)) %>%
+  group_by(phase) %>%
+  summarise(speed = mean(tail(speed, SPEED_WINDOW)), .groups = "drop")
+
+speed_note <- paste0("Eventual speed (m/month)\n",
+                     paste(sprintf("%s  %.2f", c(early = "Early", mid = "Mid", late = "Late")[as.character(eventual$phase)],
+                                   eventual$speed), collapse = "\n"))
+
+profiles <- ipms %>%
+  transmute(phase, prof = map(IPMs, final_profile)) %>%
+  unnest(prof)
+
+xmax <- max(fronts$front, na.rm = TRUE) * 1.4
+month_scale <- scale_x_continuous(breaks = scales::breaks_pretty(),
+                                  expand = expansion(mult = c(0, 0.02)))
+
+pa <- ggplot(fronts, aes(month, front, colour = phase, linetype = phase)) +
+  geom_line(linewidth = 0.6) +
+  scale_phase + month_scale +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.05))) +
+  labs(title = "Front position", x = "Months since release",
+       y = "Distance from release (m)") +
+  theme_fig
+
+pb <- ggplot(filter(fronts, !is.na(speed)), aes(month, speed, colour = phase, linetype = phase)) +
+  geom_hline(yintercept = 0, colour = "grey70", linewidth = 0.3) +
+  geom_line(linewidth = 0.6) +
+  annotate("text", x = Inf, y = Inf, label = speed_note, hjust = 1.05, vjust = 1.2,
+           size = 2.5, colour = ink, lineheight = 1.05) +
+  scale_phase + month_scale +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.45))) +
+  labs(title = "Front speed", x = "Months since release", y = "Speed (m/month)") +
+  theme_fig
+
+pc <- ggplot(filter(profiles, x <= xmax, density > 1e-3),
+             aes(x, density, colour = phase, linetype = phase)) +
+  geom_hline(yintercept = FRONT_THRESH, colour = "grey70", linewidth = 0.3) +
+  geom_line(linewidth = 0.6) +
+  scale_phase +
+  scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  scale_x_continuous(limits = c(0, xmax), expand = c(0, 0)) +
+  labs(title = "Density profile, final month", x = "Distance from release point (m)",
+       y = "Density (females/m)") +
+  theme_fig
+
+fig4 <- pa + pb + pc +
+  plot_layout(guides = "collect") +
+  plot_annotation(tag_levels = "a") &
+  theme(legend.position = "bottom")
+
+save_fig(fig4, "fig4_emergent_properties", 174, 68)
+fig4
+```
+
+## Figure 5: elasticity of the final front position
+
+Proportional change in the final front position (after 12 months) after a 1% increase in each parameter, divided by 0.01. Parameters were increased by 1% of their absolute value on the scale of the fitted models (logit or log), so for negative parameters an increase moves them towards zero. One column per phase. Survival and reproduction (a) and dispersal (b) are on separate axes because their elasticities differ by an order of magnitude; within each block the axis is shared across phases. We use the front position rather than front speed because front speed in the mid and late phases is close to zero, which makes proportional changes in speed unstable. Parameters fixed in the model, and density effects set to zero in all phases, are left out; a missing marker means the parameter is zero in that phase.
+
+```{r fig5-labels}
+param_info <- tribble(
+  ~param,               ~process,           ~label,
+  "s.int",              "Survival",         "intercept",
+  "s.slo",              "Survival",         "density effect",
+  "r.int",              "Reproduction",     "not breeding, intercept",
+  "r.slo",              "Reproduction",     "not breeding, density effect",
+  "f.int",              "Reproduction",     "offspring number, intercept",
+  "f.slo",              "Reproduction",     "offspring number, density effect",
+  "p.stat.int.ad",      "Adult dispersal",  "probability, intercept",
+  "p.stat.slo.ad",      "Adult dispersal",  "probability, density effect",
+  "mu.mob.int.ad",      "Adult dispersal",  "distance, mean",
+  "sigma.mob.ad",       "Adult dispersal",  "distance, spread",
+  "p.stat.int.nat",     "Natal dispersal",  "probability, intercept",
+  "p.stat.slo.nat",     "Natal dispersal",  "probability, local density",
+  "p.stat.sloLand.nat", "Natal dispersal",  "probability, landscape density",
+  "p.stat.sloInt.nat",  "Natal dispersal",  "probability, local x landscape",
+  "mu.mob.int.nat",     "Natal dispersal",  "distance, mean",
+  "sigma.mob.nat",      "Natal dispersal",  "distance, spread") %>%
+  mutate(process = factor(process, levels = unique(process)),
+         param   = factor(param, levels = rev(param)))
+row_labels <- setNames(param_info$label, as.character(param_info$param))
+```
+
+```{r fig5, fig.width = 174/25.4, fig.height = 125/25.4, eval = !is.null(pert)}
+el <- as.data.frame.table(pert, responseName = "value") %>%
+  setNames(c("output", "param", "phase", "value")) %>%
+  filter(output == "front", !is.na(value)) %>%
+  mutate(phase = factor(as.character(phase), levels = phase_levels),
+         param = as.character(param),
+         value = value / PERT_EPS) %>%
+  inner_join(mutate(param_info, param = as.character(param)), by = "param")
+
+el <- el %>% mutate(param = factor(param, levels = levels(param_info$param)))
+
+# one panel per phase; life history and dispersal get separate axes, because their
+# elasticities differ by an order of magnitude. Within each block the axis is shared
+# across phases, so phases can be compared directly.
+fig5_block <- function(procs, xlab = NULL) {
+  dd <- el %>% filter(process %in% procs) %>% droplevels()
+  ggplot(dd, aes(value, param)) +
+    geom_vline(xintercept = 0, colour = "grey60", linewidth = 0.3) +
+    geom_segment(aes(x = 0, xend = value, yend = param), colour = "grey55", linewidth = 0.4) +
+    geom_point(size = 1.8, colour = ink, fill = ink, shape = 21) +
+    facet_grid(process ~ phase, scales = "free_y", space = "free_y", switch = "y",
+               labeller = labeller(phase = phase_labels)) +
+    scale_y_discrete(labels = row_labels) +
+    scale_x_continuous(breaks = scales::breaks_pretty(n = 4)) +
+    labs(x = xlab, y = NULL) +
+    theme_fig +
+    theme(strip.placement = "outside",
+          strip.text.x = element_text(hjust = 0.5, face = "bold"),
+          strip.text.y.left = element_text(angle = 0, hjust = 1, vjust = 1),
+          panel.spacing.x = unit(4, "mm"),
+          panel.grid.major.y = element_line(colour = "grey94", linewidth = 0.3))
+}
+life <- c("Survival", "Reproduction")
+disp <- c("Adult dispersal", "Natal dispersal")
+n_life <- n_distinct(el$param[el$process %in% life])
+n_disp <- n_distinct(el$param[el$process %in% disp])
+fig5 <- fig5_block(life) /
+  (fig5_block(disp, "Elasticity of the final front position") +
+     theme(strip.text.x = element_blank())) +
+  plot_layout(heights = c(n_life, n_disp)) +
+  plot_annotation(tag_levels = "a")
+
+save_fig(fig5, "fig5_elasticity_front", 174, 125)
+fig5
+```
+
+## Figure 6: exact LTRE
+
+Contribution of the change in each process between consecutive phases to the change in eventual front speed. Filled points: intercept (the rate at zero density, as at the invasion front; includes dispersal distances and the recruitment adjustment). Open points: density effect (the response to density). Contributions add up to the total change printed in each panel title. Components that are identical in both phases (such as the density effect on survival, which is zero in every phase) contribute nothing and are not shown.
+
+```{r fig6, fig.width = 174/25.4, fig.height = 72/25.4, eval = !is.null(ltre)}
+proc_lev <- c("Survival", "Reproduction", "Adult dispersal", "Natal dispersal")
+# components identical in both phases contribute exactly nothing and are not shown
+d6 <- ltre$ltre %>%
+  filter(speed != 0) %>%
+  mutate(part = factor(ifelse(part == "intercept", "Intercept", "Density effect"),
+                       levels = c("Intercept", "Density effect")),
+         process = factor(process, levels = rev(proc_lev)))
+dodge <- position_dodge(width = 0.55)
+ltre_panel <- function(comp, title) {
+  dd <- filter(d6, comparison == comp)
+  ggplot(dd, aes(speed, process, shape = part,
+                 group = factor(part, levels = c("Density effect", "Intercept")))) +
+    geom_vline(xintercept = 0, colour = "grey55", linewidth = 0.3) +
+    geom_linerange(aes(xmin = 0, xmax = speed), position = dodge, colour = "grey50", linewidth = 0.45) +
+    geom_point(position = dodge, size = 2.1, fill = "white", colour = ink, stroke = 0.5) +
+    scale_shape_manual(values = c(Intercept = 16, `Density effect` = 21), drop = FALSE) +
+    scale_x_continuous(expand = expansion(mult = 0.08)) +
+    labs(title = sprintf("%s\n(total change %.2f m/month)", title, dd$observed_speed[1]),
+         x = "Contribution to change in\nfront speed (m/month)", y = NULL) +
+    theme_fig +
+    theme(panel.grid.major.y = element_line(colour = "grey94", linewidth = 0.3))
+}
+fig6 <- ltre_panel("early to mid", "Early to mid phase") +
+  theme(legend.position = c(0.02, 1), legend.justification = c(0, 1),
+        legend.key.size = unit(3, "mm"), legend.background = element_blank()) +
+  ltre_panel("mid to late", "Mid to late phase") + theme(legend.position = "none") +
+  plot_annotation(tag_levels = "a")
+
+save_fig(fig6, "fig6_ltre", 174, 72)
+fig6
+```
+
+## Supplementary figure: knockouts of density dependence
+
+Front speed in each phase when the density response of one process, or of all processes, is removed (its rate fixed at the value in an empty pool). The dashed line marks the full model.
+
+```{r figS-knockout, fig.width = 174/25.4, fig.height = 60/25.4, eval = !is.null(ltre)}
+ko <- ltre$knockout %>%
+  mutate(phase = factor(phase, levels = phase_levels),
+         knockout = factor(knockout, levels = rev(c("Full model", proc_lev, "All processes"))))
+full <- ko %>% filter(knockout == "Full model") %>% select(phase, full = speed)
+figS <- ggplot(ko, aes(speed, knockout)) +
+  geom_vline(data = full, aes(xintercept = full), colour = "grey55", linewidth = 0.3, linetype = "dashed") +
+  geom_point(shape = 21, size = 2, fill = ink, colour = ink) +
+  facet_wrap(~ phase, labeller = labeller(phase = phase_labels), scales = "free_x") +
+  labs(x = "Eventual front speed (m/month)", y = NULL) +
+  theme_fig +
+  theme(strip.text = element_text(hjust = 0.5), panel.spacing.x = unit(4, "mm"))
+save_fig(figS, "figS_knockouts", 174, 60)
+figS
+```

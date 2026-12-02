@@ -78,7 +78,7 @@ I will run 6 model trios, for different life-history and dispersal traits:
 # For survival, Local density is the only covariate.
 # Random effects include individual identity, reach and sampling.
 
-e.survival <- lme4::glmer(survival ~ s_loc_density +
+e.survival <- lme4::glmer(survival ~ 1 +   # density not significant (p = 0.08, DIPM-021)
                             + (1|FishID) + (1|reach) + (s_loc_density|sampling),
                           data=data.early,
                           family=binomial,
@@ -165,7 +165,7 @@ sjPlot::tab_model(e.recruit, m.recruit, l.recruit,
                   show.ci = F)
 
 
-# local density only positively affects early phase Poisson. Intercept is set to 1 for all other models
+# Density terms kept only where p < 0.05 (see DIPM-021): offspring number in the early phase only
 e.recruit <- glmmTMB::glmmTMB(recruited ~ s_loc_density +
                                 + (1|FishID) + (1|reach) + (1|sampling),
                               ziformula = ~ 1 +
@@ -273,7 +273,7 @@ e.dispersal.p <- lme4::glmer(p_moving ~ s_loc_density +
                              data = data.early,
                              lme4::glmerControl(optimizer=c('bobyqa')))
 
-# density does not significantly affect dispersal in the mid phase, so the intercept is set to 1
+# density does not significantly affect dispersal in the mid phase, so it is removed (see DIPM-021)
 m.dispersal.p <- lme4::glmer(p_moving ~ 1 +
                                + (1|FishID) + (1|reach) + (s_loc_density|sampling),
                              family = 'binomial',
@@ -405,7 +405,7 @@ stargazer::stargazer(e.natal.p, m.natal.p, l.natal.p,
                      dep.var.labels = "")
 ```
 
-Due to lack of convergence and significance, all models are adapted to remove non-significant factors.
+Terms with p > 0.05 are removed (see DIPM-021). The late phase keeps local and landscape density as additive effects.
 
 ```{r, results = "asis"}
 # Since the DDD paper show importance of landscape density on natal dispersal, here I include it in the analyses
@@ -422,7 +422,7 @@ m.natal.p <- lme4::glmer(p_natal ~ s_loc_density.mid*s_land_density.mid +
                          lme4::glmerControl(optimizer=c('bobyqa')))
 
 l.natal.p <- lme4::glmer(p_natal ~ s_loc_density.mid+s_land_density.mid +
-                           + (1|Maternity) ,
+                           + (1|Maternity) + (1|reach.birth),
                          family = 'binomial',
                          data = subset(data.late, mummoved == 0), 
                          lme4::glmerControl(optimizer=c('bobyqa')))
