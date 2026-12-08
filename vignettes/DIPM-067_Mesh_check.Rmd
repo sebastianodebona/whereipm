@@ -1,6 +1,6 @@
 ---
 title: "Is the spatial mesh fine enough?"
-author: "Seba De Bona and Andrés López-Sepulcre"
+author: "SDB and ALS"
 date: "`r Sys.Date()`"
 output:
   html_document:

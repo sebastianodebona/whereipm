@@ -1,6 +1,6 @@
 ---
 title: "Emergent properties, elasticities and exact LTRE"
-author: "Seba De Bona and Andrés López-Sepulcre"
+author: "SDB and ALS"
 date: "`r Sys.Date()`"
 output:
   html_document:
