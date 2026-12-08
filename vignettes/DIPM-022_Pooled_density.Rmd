@@ -1,6 +1,6 @@
 ---
 title: "Density or phase? Pooled models of survival and reproduction"
-author: "Andrés López-Sepulcre and Seba De Bona"
+author: "ALS and SDB"
 date: "`r Sys.Date()`"
 output:
   html_document:

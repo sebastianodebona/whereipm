@@ -1,6 +1,6 @@
 ---
 title: "Correcting for Recruitment"
-author: "Seba De Bona"
+author: "SDB"
 date: "`r Sys.Date()`"
 output:
   html_document:

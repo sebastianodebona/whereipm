@@ -1,6 +1,6 @@
 ---
 title: "Manuscript figures"
-author: "Seba De Bona & Andrés López-Sepulcre"
+author: "SDB & ALS"
 date: "`r Sys.Date()`"
 output:
   html_document:

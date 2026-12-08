@@ -1,6 +1,6 @@
 ---
 title: "Keeping only significant terms in the vital rate models"
-author: "Andrés López-Sepulcre and Seba De Bona"
+author: "ALS and SDB"
 date: "`r Sys.Date()`"
 output:
   html_document:
@@ -10,7 +10,7 @@ output:
     theme: lumen
 ---
 
-In review, Ron Bassar suggested parameterizing the IPMs with only the fixed effects that are supported by the data. We keep terms with p < 0.05. Here we test every density term in the vital rate models of [Vital Rate Models: phases](DIPM-020_Vital_rate_models.html) with likelihood ratio tests, comparing each full model with the same model without that term. Random effects are the same as in the manuscript. For natal dispersal probability, we first test the interaction between local and landscape density, and then test each main effect in the additive model.
+In review, RDB suggested parameterizing the IPMs with only the fixed effects that are supported by the data. We keep terms with p < 0.05. Here we test every density term in the vital rate models of [Vital Rate Models: phases](DIPM-020_Vital_rate_models.html) with likelihood ratio tests, comparing each full model with the same model without that term. Random effects are the same as in the manuscript. For natal dispersal probability, we first test the interaction between local and landscape density, and then test each main effect in the additive model.
 
 Because the recruitment adjustment factor (`r.multiplier`, ρmult in the manuscript) is tuned so that the simulated population growth matches the observed one, it has to be tuned again once the models change. We do this at the end of the vignette.
 
